@@ -10,11 +10,24 @@ description: >-
   batch packs.
 ---
 
-# GMod Playermodel + Friendly/Hostile NPC + Auto UI Icon Pipeline (v2.0)
+# GMod Playermodel + Friendly/Hostile NPC + Auto UI Icon Pipeline (v2.1)
 
 Converts any humanoid 3D character mesh (`.glb`, `.fbx`, `.obj`, `.blend`) — whether **unrigged static sculpts** or **pre-rigged multi-material game assets (UE4 / Mixamo / Unity)** — into a complete, binary-verified Garry's Mod addon, including **automated 512×512 Friendly/Hostile NPC Spawnmenu UI icons**.
 
 Before starting, consult engine constants in [references/valve-source-specs.md](./references/valve-source-specs.md) and production gotchas in [references/rigging-pitfalls.md](./references/rigging-pitfalls.md).
+
+---
+
+## Hard Rules for All Agents (Zero-Hallucination Guardrails)
+
+1. **NEVER hand-write SMD, `.phy` collision, `$collisionjoints` QC, or `lua/autorun/*.lua` serializers from scratch**:
+   - **Path A (Unrigged / Custom Rig)**: MUST import [scripts/source_build_kit.py](./scripts/source_build_kit.py) (`load_or_extract_valve_refs`, `find_5_finger_tips_from_hand_mesh`, `build_zero_delta_rig`, `bake_lbs_mesh`, `write_anim_smd`, `write_mesh_smd`, `build_15_solid_physics_smd`, `write_hitboxes_qci`, `build_fitted_carms_smd`, `make_body_qc`, `compile_qc_and_assert_phy`, `write_shared_lua_and_addon_json`).
+   - **Path B (Pre-Rigged UE4 / Game Character)**: MUST run [scripts/ue4_retarget_pipeline.py](./scripts/ue4_retarget_pipeline.py).
+   - Hand-written SMD writers routinely omit `<num_links>` (crashing `studiomdl.exe` with `EXCEPTION_ACCESS_VIOLATION` or producing 0-byte `.phy`), and hand-written Lua routinely adds `if SERVER then return end` (breaking playermodels and causing `"Failed to create an entity"` when spawning NPCs).
+2. **NEVER spend >2 turns manually slicing unrigged hand/finger coordinates**:
+   - Call `source_build_kit.find_5_finger_tips_from_hand_mesh(verts_np, edges_list, wrist_pos, hand_dir, side)` to automatically isolate all 5 fingers via connected components in `<1s`.
+3. **NEVER deliver an addon with `Errors > 0` or missing `.phy` ragdolls**:
+   - All 3 body MDLs (`_pm`, `_npc_friendly`, `_npc_hostile`) MUST compile with `Collision model completed.` and pass `verify_gmod_addon.py` with **`Errors=0`** (including 15-solid `.phy` ragdolls and SHARED-realm Lua). If a compile or audit error occurs, fix the root cause — never remove `$collisionjoints` or ship broken models!
 
 ---
 
@@ -69,25 +82,27 @@ Task Progress:
 ## Stage 3: Precision ValveBiped Rigging / Retargeting & Pose Verification
 
 - **Path A (Unrigged Sculpt)**:
-  1. Slice mesh along Z and X to place all 56 `ValveBiped.Bip01_*` joints dead-center (`M_mesh`), match `Foot → Toe0` pitch so shoes stay flat, mirror `L → R`, and verify via X-Ray overlays.
+  1. Slice mesh along Z and X to place body/limb joints dead-center (`M_mesh`), use `source_build_kit.find_5_finger_tips_from_hand_mesh(...)` to detect all 5 finger `(base, tip)` pairs automatically in `<1s` (never manually slice fingers for >2 turns), match `Foot → Toe0` pitch so shoes stay flat, mirror `L → R`, and verify via X-Ray overlays.
   2. Compute region-isolated capsule weights (strictly separating arms/torso, skirt/thighs with smooth center `Pelvis + L/R_Thigh` blend, head/hanging hair vs jacket collar via **per-loop UV sampling** + crown geodesic flood-fill — never average UVs across seams!, L/R legs, and all 5 fingers individually).
   3. Run topological edge-Laplacian smoothing (14–18 passes body/limbs, 2 light passes fingers, 3 passes neck seam), cap to **max 3 bones/vertex**, normalize to `1.0`.
 - **Path B (Pre-Rigged UE4 / Game Character)**:
   1. Run [scripts/ue4_retarget_pipeline.py](./scripts/ue4_retarget_pipeline.py) (or equivalent retargeting): map standard UE4 bones directly to ValveBiped 56 bones, fold twist/slider bones into parent limbs, map `FACIAL_*` to `Head1`, and walk unknown accessory/hair/cloak/dog-tag vertex groups up the merged scene armature parent chain to the nearest mapped bone (`unweighted_fallback = 0`).
   2. Extract exact `M_mesh` joint positions from the main humanoid armature, apply shortest-arc swing + palm-roll & flat-foot alignment.
 - **Zero-Rotation-Delta Proportion Trick (Both Paths)**:
-  - Build `M_valve_custom` with **100% exact `m_anm.mdl` / `f_anm.mdl` local rotations (`rot_std`)** and custom segment lengths (`t_custom`), snapping `Pelvis.z` so lowest baked vertex sits at `Z = 0.000 HU`.
-  - Bake mesh via LBS from `M_mesh → M_valve_custom` and visually stress-test 6+ true world-axis poses (rest front/side, arms overhead, weapon aim + curled fist, deep crouch, running stride, head turn) via `read_file` before finalizing.
+  - Call `source_build_kit.build_zero_delta_rig(...)` + `source_build_kit.bake_lbs_mesh(...)` (or `ue4_retarget_pipeline.py`) to build `M_valve_custom` with **100% exact `m_anm.mdl` / `f_anm.mdl` local rotations (`rot_std`)** and custom segment lengths (`t_custom`), snapping `Pelvis.z` so lowest baked vertex sits at `Z = 0.000 HU`.
+  - Visually stress-test 6+ true world-axis poses (rest front/side, arms overhead, weapon aim + curled fist, deep crouch, running stride, head turn) via `read_file` before finalizing.
 
 ---
 
 ## Stage 4: Collision Ragdoll, Hitboxes, C-Arms & StudioMDL Compilation
 
-1. **Pure-Python SMDs**: Export `<id>_reference.smd`, `anims/reference_{male,female}.smd`, and `anims/proportions_{male,female}.smd`.
-2. **15-Solid Convex Ragdoll (`<id>_physics.smd`)**: Build 15 shrunk (84–90%) convex hulls for Valve's 15 ragdoll solids, simplify to ~34 tris each, re-convexify (`1 convex elements` per bone), apply Valve's 14 `$jointconstrain` + 13 `$jointcollide` + `$jointmerge`, and visually verify.
-3. **17 Custom Hitboxes (`<id>_hitboxes.qci`)**: Tight local-space `$hbox` bounds (1.5–98.5th percentile) for hitgroups 1–7.
-4. **First-Person C-Arms (`<id>_c_arms.smd`)**: Slice arm+glove+hand faces (`arm_weight >= 0.55`) and fit smoothly onto `c_arms_citizen.mdl`'s 43-bone skeleton (NO proportion trick).
-5. **Compile All 4 MDLs** via `studiomdl.exe -game "<garrysmod>" -nop4`:
+> **Use [scripts/source_build_kit.py](./scripts/source_build_kit.py) (Path A) or [scripts/ue4_retarget_pipeline.py](./scripts/ue4_retarget_pipeline.py) (Path B) for EVERY step below — do not hand-write SMD/QC serializers!**
+
+1. **Strict Valve SMDs**: Export `<id>_reference.smd`, `anims/reference_{male,female}.smd`, and `anims/proportions_{male,female}.smd` via `write_mesh_smd` & `write_anim_smd` (always includes `<num_links>`).
+2. **15-Solid Convex Ragdoll (`<id>_physics.smd`)**: Call `build_15_solid_physics_smd(...)` to build 15 shrunk (85–88%) re-convexified hulls (~34 tris each, exact `1 convex elements` per solid) paired with `VALVE_RAGDOLL_CONSTRAINTS` (14 `$jointconstrain` + 13 `$jointcollide` + `$jointmerge`).
+3. **17 Custom Hitboxes (`<id>_hitboxes.qci`)**: Call `write_hitboxes_qci(...)` for tight local-space `$hbox` bounds (1.5–98.5th percentile) across hitgroups 1–7.
+4. **First-Person C-Arms (`<id>_c_arms.smd`)**: Call `build_fitted_carms_smd(...)` to slice arm+glove+hand faces (`arm_weight >= 0.55`) and fit smoothly onto `c_arms_citizen.mdl`'s 43-bone skeleton (NO proportion trick).
+5. **Compile All 4 MDLs** via `compile_qc_and_assert_phy(...)` (`studiomdl.exe -game "<garrysmod>" -nop4`, asserting `Collision model completed.` on all 3 body models):
    - `models/<subdir>/<id>_pm.mdl` (`m_anm.mdl` or `f_anm.mdl`)
    - `models/<subdir>/<id>_npc_friendly.mdl` (`humans/{male,female}_{shared,ss,gestures,postures}.mdl`)
    - `models/<subdir>/<id>_npc_hostile.mdl` (`combine_soldier_anims.mdl`, always paired with zero-delta `m_anm` bake!)
@@ -109,7 +124,8 @@ Task Progress:
    ```
    - Uses balanced 3-point SUN lighting (no white-face overexposure), hard alphatest clipping on hair/beard materials (zero faction backdrop bleed), and PID-isolated temp files for parallel safety.
    - Inspect both PNGs with `read_file`.
-2. **Write `lua/autorun/<pack>_playermodels.lua` and `addon.json`**:
+2. **Write SHARED `lua/autorun/<pack>_playermodels.lua` and `addon.json`** via `source_build_kit.write_shared_lua_and_addon_json(...)` (or the exact template in [references/valve-source-specs.md](./references/valve-source-specs.md)):
+   - **CRITICAL**: Must run SHARED (both SERVER & CLIENT) — **NEVER** add `if SERVER then return end` or wrap registrations in `if CLIENT then`!
    - Register each Playermodel (`player_manager.AddValidModel`, `list.Set("PlayerOptionsModel", ...)`), C-Arms (`player_manager.AddValidHands`), Friendly NPC (`npc_citizen`, `citizentype = 4`), and Hostile NPC (`npc_combine_s`, `Numgrenades = 5`) with `IconOverride`.
    - Ignore raw source files/folders (`*.glb`, `*.fbx`, `*.blend`, `*.zip`, source folders) in `addon.json`.
 
@@ -117,10 +133,10 @@ Task Progress:
 
 ## Stage 6: Verification & Optional APlayBox (模之屋) Export
 
-1. **Mandatory Binary, VTF Alpha Health & UI Audit**:
+1. **Mandatory Binary, VTF Alpha Health, Lua Realm & UI Audit**:
    ```powershell
    & "<blender_python.exe>" "<skill>/scripts/verify_gmod_addon.py" "<addon_dir>"
    ```
-   Confirm `Errors=0, Warnings=0` — verifies every MDL, `.vvd`, `.vtx`, 15-solid `.phy`, 56 bones, `proportions` flags `0x0c`, 4 IK chains, 17 hitboxes, `anim_attachment_RH` matrix, VMT/VTF headers, **VTF alpha distribution on `$alphatest` hair/beard materials (`p90 >= 0.70`)**, Lua paths, and all 512×512 NPC UI icon PNGs.
+   Confirm **`Errors=0, Warnings=0`** — verifies every MDL, `.vvd`, `.vtx`, 15-solid `.phy` ragdoll, 56 bones, `proportions` flags `0x0c`, 4 IK chains, 17 hitboxes, `anim_attachment_RH` matrix, VMT/VTF headers, **VTF alpha distribution on `$alphatest` hair/beard materials (`nz_p75 >= 0.55, max >= 0.75`)**, **SHARED-realm Lua (no `if SERVER then return end`)**, and all 512×512 NPC UI icon PNGs.
 2. **Optional Standalone Rigged / APlayBox (模之屋) Export**:
    Run [scripts/export_aplaybox_pmx.py](./scripts/export_aplaybox_pmx.py) to export meter-scale `.blend`/`.fbx`/`.glb` + 59-bone Japanese MMD `.pmx` + `< 200MB` `.zip` archives.

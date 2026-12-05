@@ -171,6 +171,22 @@ def main():
     npc_icons = set()
     for lf in lua_files:
         txt = open(lf, "r", encoding="utf-8", errors="ignore").read()
+        # Strip Lua block & line comments before scanning code for realm guards
+        code_only = re.sub(r"--\[\[[\s\S]*?\]\]", "", txt)
+        code_only = re.sub(r"--[^\n]*", "", code_only)
+        # CRITICAL Realm Check: lua/autorun/*.lua MUST run on BOTH SERVER and CLIENT!
+        # Guarding with `if SERVER then return end` or wrapping registrations in `if CLIENT then`
+        # breaks Playermodel switching and causes "Failed to create an entity" when spawning NPCs!
+        if re.search(r"if\s+SERVER\s+then\s+return\s+end|if\s+not\s+CLIENT\s+then\s+return\s+end", code_only):
+            errors.append(
+                f"FATAL Lua realm guard in {os.path.basename(lf)}: found `if SERVER then return end`! "
+                "lua/autorun/*.lua MUST run SHARED (both SERVER & CLIENT) for playermodels and NPCs to work."
+            )
+        if re.search(r"if\s+CLIENT\s+then[\s\S]*?(?:player_manager\.AddValidModel|list\.Set\(\s*[\"']NPC[\"'])", code_only):
+            errors.append(
+                f"FATAL Lua realm guard in {os.path.basename(lf)}: `player_manager.AddValidModel` / `list.Set(\"NPC\", ...)` "
+                "must NOT be inside `if CLIENT then` — server needs them too!"
+            )
         for m in re.finditer(r'"(models/[^"]+\.mdl)"', txt):
             mdl_refs.add(m.group(1))
         for m in re.finditer(r'list\.Set\(\s*"NPC"\s*,\s*"([^"]+)"\s*,\s*\{(.*?)\}\s*\)', txt, re.S):

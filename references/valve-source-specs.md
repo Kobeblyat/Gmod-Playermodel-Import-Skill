@@ -83,7 +83,7 @@ Verified directly against Garry's Mod VPK binaries (`garrysmod_dir.vpk`, `hl2_mi
 	"$nocull" "1"
 }
 ```
-> **CRITICAL**: `$allowalphatocoverage "1"` requires strand cores in `*_d.vtf` Alpha to reach `~0.9–1.0` (`p90 >= 0.70`). If alpha peaks around `0.2–0.4`, MSAA Alpha-To-Coverage renders the hair as a see-through ghost veil!
+> **CRITICAL**: `$allowalphatocoverage "1"` requires strand cores in `*_d.vtf` Alpha to reach `~0.9–1.0` (`nz_p75 >= 0.55`, `max >= 0.75`). If alpha peaks around `0.2–0.4`, MSAA Alpha-To-Coverage renders the hair as a see-through ghost veil!
 
 ### Tinted Glass Lens VMT (`$translucent` — lenses ONLY, never opaque frames!)
 ```vmt
@@ -180,8 +180,172 @@ $attachment "beam_damage" "ValveBiped.Bip01_Spine2" 0 0 0 rotate 0 0 0
 
 ---
 
-## 7. 15-Solid Ragdoll Physics (`.phy`) & NPC UI Registration
+## 7. Exact Valve SMD Format (Mesh, Animation & Physics Hulls)
 
-- **15 Valve humanoid ragdoll solids**: `Pelvis`, `Spine2`, `Head1`, `L/R_UpperArm`, `L/R_Forearm`, `L/R_Hand`, `L/R_Thigh`, `L/R_Calf`, `L/R_Foot`. Shrink clusters 84–90% (trimming flared skirt/coat-tail outliers on `Pelvis`/`Thigh`), simplify to ~34 tris, re-convexify (`1 convex elements` per bone), and apply Valve's 14 `$jointconstrain` + 13 `$jointcollide` + `$jointmerge`.
+> **NEVER guess or invent SMD line layouts!** Use `scripts/source_build_kit.py` (`write_anim_smd`, `write_mesh_smd`, `build_15_solid_physics_smd`).
+
+Every vertex line inside `triangles` MUST follow Valve's exact 10+ field syntax — **ALWAYS including `<num_links>`**:
+
+```text
+<parent_bone_idx> <x> <y> <z> <nx> <ny> <nz> <u> <v> <num_links> <bone_0> <weight_0> [<bone_1> <weight_1> ...]
+```
+
+- **Skinned Mesh Triangle Vertex Example (2 weights)**:
+  ```text
+  material_name
+  14 2.134000 -1.045000 52.310000 0.000000 -0.998000 0.063000 0.412500 0.731200 2 14 0.750000 15 0.250000
+  ```
+- **Physics Ragdoll Hull Triangle Vertex Example (1 weight = solid's bone index)**:
+  ```text
+  phys
+  10 -4.120000 -2.350000 41.200000 -0.577350 -0.577350 0.577350 0.000000 0.000000 1 10 1.000000
+  ```
+- **Fatal Failure Modes when `<num_links>` is omitted or columns are swapped**:
+  - Writing `<bone> <weight> <x> <y> <z> ...` or omitting `<num_links>` causes StudioMDL to read the first bone ID as `<num_links>` (when bone ID ≥ 5, StudioMDL crashes with `EXCEPTION_ACCESS_VIOLATION`!).
+  - Writing `<x> <y> <z> <bone> 1.0` in a physics SMD causes StudioMDL to discard every triangle and produce `collision 0 bytes` (no `.phy` file!).
+
+---
+
+## 8. 15-Solid Ragdoll Physics (`.phy`) — Exact Complete `$collisionjoints` QC Block
+
+- **15 Valve humanoid ragdoll solids**: `Pelvis`, `Spine2`, `Head1`, `L/R_UpperArm`, `L/R_Forearm`, `L/R_Hand`, `L/R_Thigh`, `L/R_Calf`, `L/R_Foot`.
+- Shrink clusters 85–88% (trimming outer 2% skirt/coat-tail outliers on `Pelvis`/`Thigh`), simplify to ~34 tris, re-convexify (`1 convex elements` per bone in StudioMDL), and paste Valve's exact 14 `$jointconstrain` + 13 `$jointcollide` + `$jointmerge` block:
+
+```qc
+$collisionjoints "<id>_physics.smd"
+{
+	$mass 70.0
+	$inertia 10.00
+	$damping 0.01
+	$rotdamping 1.50
+	$rootbone "ValveBiped.Bip01_Pelvis"
+	$jointmerge "ValveBiped.Bip01_Pelvis" "ValveBiped.Bip01_Spine1"
+
+	$jointconstrain "ValveBiped.Bip01_Spine2" x limit -48 48 0
+	$jointconstrain "ValveBiped.Bip01_Spine2" y limit -25 25 0
+	$jointconstrain "ValveBiped.Bip01_Spine2" z limit -25 50 0
+
+	$jointconstrain "ValveBiped.Bip01_R_UpperArm" x limit -39 39 0
+	$jointconstrain "ValveBiped.Bip01_R_UpperArm" y limit -79 95 0
+	$jointconstrain "ValveBiped.Bip01_R_UpperArm" z limit -93 23 0
+
+	$jointconstrain "ValveBiped.Bip01_L_UpperArm" x limit -30 30 0
+	$jointconstrain "ValveBiped.Bip01_L_UpperArm" y limit -95 84 0
+	$jointconstrain "ValveBiped.Bip01_L_UpperArm" z limit -86 26 0
+
+	$jointconstrain "ValveBiped.Bip01_L_Forearm" x limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_L_Forearm" y limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_L_Forearm" z limit -149 4 0
+
+	$jointconstrain "ValveBiped.Bip01_L_Hand" x limit -37 37 0
+	$jointconstrain "ValveBiped.Bip01_L_Hand" y limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_L_Hand" z limit -57 59 0
+
+	$jointconstrain "ValveBiped.Bip01_R_Forearm" x limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_R_Forearm" y limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_R_Forearm" z limit -149 4 0
+
+	$jointconstrain "ValveBiped.Bip01_R_Hand" x limit -60 60 0
+	$jointconstrain "ValveBiped.Bip01_R_Hand" y limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_R_Hand" z limit -57 70 0
+
+	$jointconstrain "ValveBiped.Bip01_R_Thigh" x limit -12 12 0
+	$jointconstrain "ValveBiped.Bip01_R_Thigh" y limit -8 75 0
+	$jointconstrain "ValveBiped.Bip01_R_Thigh" z limit -97 32 0
+
+	$jointconstrain "ValveBiped.Bip01_R_Calf" x limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_R_Calf" y limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_R_Calf" z limit -12 126 0
+
+	$jointconstrain "ValveBiped.Bip01_Head1" x limit -20 20 0
+	$jointconstrain "ValveBiped.Bip01_Head1" y limit -25 25 0
+	$jointconstrain "ValveBiped.Bip01_Head1" z limit -13 30 0
+
+	$jointconstrain "ValveBiped.Bip01_L_Thigh" x limit -12 12 0
+	$jointconstrain "ValveBiped.Bip01_L_Thigh" y limit -73 6 0
+	$jointconstrain "ValveBiped.Bip01_L_Thigh" z limit -93 30 0
+
+	$jointconstrain "ValveBiped.Bip01_L_Calf" x limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_L_Calf" y limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_L_Calf" z limit -8 126 0
+
+	$jointconstrain "ValveBiped.Bip01_L_Foot" x limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_L_Foot" y limit -19 19 0
+	$jointconstrain "ValveBiped.Bip01_L_Foot" z limit -15 35 0
+
+	$jointconstrain "ValveBiped.Bip01_R_Foot" x limit 0 0 0
+	$jointconstrain "ValveBiped.Bip01_R_Foot" y limit -25 6 0
+	$jointconstrain "ValveBiped.Bip01_R_Foot" z limit -15 35 0
+
+	$jointcollide "ValveBiped.Bip01_R_Forearm" "ValveBiped.Bip01_R_Thigh"
+	$jointcollide "ValveBiped.Bip01_R_Forearm" "ValveBiped.Bip01_L_Thigh"
+	$jointcollide "ValveBiped.Bip01_L_Forearm" "ValveBiped.Bip01_R_Thigh"
+	$jointcollide "ValveBiped.Bip01_L_Forearm" "ValveBiped.Bip01_L_Thigh"
+	$jointcollide "ValveBiped.Bip01_R_Foot" "ValveBiped.Bip01_L_Calf"
+	$jointcollide "ValveBiped.Bip01_L_Foot" "ValveBiped.Bip01_R_Calf"
+	$jointcollide "ValveBiped.Bip01_L_Foot" "ValveBiped.Bip01_R_Foot"
+	$jointcollide "ValveBiped.Bip01_R_Calf" "ValveBiped.Bip01_L_Calf"
+	$jointcollide "ValveBiped.Bip01_R_Thigh" "ValveBiped.Bip01_L_Thigh"
+	$jointcollide "ValveBiped.Bip01_R_Forearm" "ValveBiped.Bip01_Spine2"
+	$jointcollide "ValveBiped.Bip01_L_Forearm" "ValveBiped.Bip01_Spine2"
+	$jointcollide "ValveBiped.Bip01_R_Forearm" "ValveBiped.Bip01_Pelvis"
+	$jointcollide "ValveBiped.Bip01_L_Forearm" "ValveBiped.Bip01_Pelvis"
+}
+```
+
+---
+
+## 9. Copy-Paste SHARED `lua/autorun/<id>_playermodel.lua` Template
+
+> **CRITICAL REALM RULE**: `lua/autorun/<id>_playermodel.lua` **MUST execute on BOTH `SERVER` and `CLIENT` (SHARED)**!
+> **NEVER** add `if SERVER then return end`, `if not CLIENT then return end`, or wrap `player_manager.AddValidModel` / `list.Set("NPC", ...)` inside `if CLIENT then` — doing so makes the server unaware of the model/NPC, breaking playermodel switching and causing GMod's `"Failed to create an entity. Server likely hit the entity limit."` error when spawning NPCs!
+
+```lua
+-- Must run SHARED (both SERVER and CLIENT) — NO `if SERVER then return end`!
+player_manager.AddValidModel( "<DisplayName>", "models/<subdir>/<id>_pm.mdl" )
+list.Set( "PlayerOptionsModel", "<DisplayName>", "models/<subdir>/<id>_pm.mdl" )
+player_manager.AddValidHands( "<DisplayName>", "models/<subdir>/<id>_c_arms.mdl", 0, "00000000" )
+
+local Category = "<CategoryName>"
+
+list.Set( "NPC", "npc_<id>_friendly", {
+	Name = "<DisplayName> (Friendly)",
+	Class = "npc_citizen",
+	Model = "models/<subdir>/<id>_npc_friendly.mdl",
+	Health = "100",
+	Category = Category,
+	IconOverride = "entities/npc_<id>_friendly.png",
+	KeyValues = {
+		citizentype = 4,
+		SquadName = "resistance"
+	},
+	Weapons = {
+		"weapon_pistol",
+		"weapon_smg1",
+		"weapon_ar2",
+		"weapon_shotgun",
+		"weapon_rpg"
+	}
+} )
+
+list.Set( "NPC", "npc_<id>_hostile", {
+	Name = "<DisplayName> (Hostile)",
+	Class = "npc_combine_s",
+	Model = "models/<subdir>/<id>_npc_hostile.mdl",
+	Health = "100",
+	Category = Category,
+	IconOverride = "entities/npc_<id>_hostile.png",
+	KeyValues = {
+		SquadName = "overwatch",
+		Numgrenades = 5
+	},
+	Weapons = {
+		"weapon_smg1",
+		"weapon_ar2",
+		"weapon_shotgun"
+	}
+} )
+```
+
 - **NPC Spawnmenu Icons**: 512×512 power-of-two PNGs at `materials/entities/npc_<id>_friendly.png` and `npc_<id>_hostile.png` referenced via `IconOverride`.
-- Always set `citizentype = 4` (`CT_UNIQUE`) on `npc_citizen`, and register playermodels with `player_manager.AddValidModel`, `list.Set("PlayerOptionsModel", ...)`, and `player_manager.AddValidHands`.
+- Always set `citizentype = 4` (`CT_UNIQUE`) on `npc_citizen` so GMod does not override the custom model with a random Half-Life 2 citizen model.
