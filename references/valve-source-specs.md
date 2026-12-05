@@ -18,56 +18,100 @@ Verified directly against Garry's Mod VPK binaries (`garrysmod_dir.vpk`, `hl2_mi
 
 ---
 
-## 2. Vertex, Triangle & Bone Limits
+## 2. Vertex, Triangle, Material & Bone Limits
 
-- **Max vertices per StudioMDL bodygroup**: `65,535` (remember UV seams split vertices in `.vvd`: a `40,000`-tri welded mesh produces `~48,000` `.vvd` vertices — safe headroom). Aim for **28,000–42,000 tris**.
-- **Max bone weights per vertex**: **3** (`MAX_NUM_BONES_PER_VERT = 3`). Always prune to top-3 and normalize sum to `1.0` in Blender before exporting SMD so Blender previews match Source Engine identically.
+- **Max vertices per StudioMDL bodygroup**: `65,535` (UV seams and material splits multiply `.vvd` vertices: keep total estimated `.vvd` vertices **< 55,000** for safe headroom; for unrigged sculpts target **28,000–42,000 tris**).
+- **Max materials per MDL**: **32** (`MAXSTUDIOSKINS = 32`). Keep short lowercase ASCII material names (`<char_id>_<idx>_<tag>`).
+- **Max bone weights per vertex**: **3** (`MAX_NUM_BONES_PER_VERT = 3`). Always prune to top-3 and normalize sum to `1.0` before exporting SMD.
 
 ---
 
 ## 3. Textures, VMT & Normal Maps
 
-- **Normal Map Convention**: glTF/Blender normal maps are **OpenGL (`+Y` up)**. Valve Source `$bumpmap` expects **DirectX (`-Y` down)**. Always invert the Green channel (`ny = -(g * 2 - 1)`) and re-normalize `(nx, ny, nz)`.
+- **Normal Map Convention (OpenGL vs DirectX BC5)**:
+  - Valve Source `$bumpmap` expects **DirectX (`-Y` down)**.
+  - **glTF / Blender baked normal maps** are OpenGL (`+Y` up) → **invert Green channel** (`ny = -(g * 2 - 1)`).
+  - **Unreal Engine / game-extracted `_N` / `_NR` normal maps** (detectable when Blender's node tree already contains an `Invert Color` node on Green) are **ALREADY DirectX BC5 (`-Y` down, RG-only)** → **DO NOT invert Green again!** Keep `ny = g * 2 - 1` and reconstruct `nz = sqrt(max(0, 1 - nx² - ny²))`.
 - **PBR → Source Phong Mapping**:
-  - Put `phong_mask = clamp((1 - roughness)^1.6 * 0.85 + metallic * 0.35, 0.08, 1.0)` into the **Alpha channel** of `*_n.tga` (`vtex.exe` automatically compiles non-constant alpha TGA to **DXT5**).
+  - Put `phong_mask = clamp((1 - roughness)^1.6 * 0.85 + metallic * 0.35, 0.08, 1.0)` into the **Alpha channel** of `*_n.tga` (`vtex.exe` compiles non-constant alpha TGA to **DXT5**).
   - Put gloss exponent `R = clamp((1 - roughness)^2 * 0.85 + 0.05, 0.05, 0.95)`, metallic tint `G = clamp(metallic * 0.8, 0, 1)` into `*_e.tga` (`$phongexponenttexture`, **DXT1**).
-  - Diffuse `*_d.tga` with opaque alpha (`1.0`) compiles to **DXT1**.
+  - Opaque diffuse `*_d.tga` (alpha `1.0`) compiles to **DXT1**; hair/beard/eyelash/glass `*_d.tga` with alpha channel compiles to **DXT5**.
+  - Resolution cap: `2048×2048` for single-atlas characters; preserve native POT `<= 1024×1024` for multi-material characters (never upscale 256px/512px textures to 2K).
 - **`vtex.exe` Compilation**:
-  - Always pass `-nopause` so `vtex.exe` does not block waiting for a keypress.
-  - Create an empty `.txt` sidecar alongside each `.tga` (**NEVER** set `"normal" "1"` in `.txt` on an already-baked normal map — that runs Sobel height-to-normal conversion and destroys the map!).
-  - **UV / TGA Orientation**: Blender `TARGA_RAW` saves bottom-up (`top_down=False`); `vtex.exe` flips it to top-down VTF, while `studiomdl.exe` flips SMD `v → 1 - v` into `.vvd`. Therefore export Blender UVs `(u, v)` **as-is** to SMD without flipping `v`.
+  - Always pass `-nopause`.
+  - Create an empty `.txt` sidecar alongside each `.tga` (**NEVER** set `"normal" "1"` on an already-baked normal map).
+  - **UV / TGA Orientation**: Bottom-up uncompressed 32-bit BGRA TGA → `vtex.exe` flips to top-down VTF, while `studiomdl.exe` flips SMD `v → 1 - v` into `.vvd`. Export Blender UVs `(u, v)` **as-is** to SMD without flipping `v`.
 
+### Standard Opaque VMT
 ```vmt
 "VertexLitGeneric"
 {
-	"$basetexture" "models/<id>/<mat>_d"
-	"$bumpmap" "models/<id>/<mat>_n"
-	"$phongexponenttexture" "models/<id>/<mat>_e"
+	"$basetexture" "models/<subdir>/<mat>_d"
+	"$bumpmap" "models/<subdir>/<mat>_n"
+	"$phongexponenttexture" "models/<subdir>/<mat>_e"
 	"$model" "1"
 	"$halflambert" "1"
 	"$phong" "1"
-	"$phongboost" "1.2"
+	"$phongboost" "1.0"
 	"$phongfresnelranges" "[0.15 0.5 1.0]"
 	"$phongalbedotint" "1"
 	"$rimlight" "1"
 	"$rimlightexponent" "8"
-	"$rimlightboost" "0.35"
+	"$rimlightboost" "0.30"
 }
 ```
+
+### Hair / Beard / Eyelash VMT (`$alphatest` — avoids Z-sorting bugs)
+```vmt
+"VertexLitGeneric"
+{
+	"$basetexture" "models/<subdir>/<mat>_d"
+	"$bumpmap" "models/<subdir>/<mat>_n"
+	"$phongexponenttexture" "models/<subdir>/<mat>_e"
+	"$model" "1"
+	"$halflambert" "1"
+	"$phong" "1"
+	"$phongboost" "0.85"
+	"$phongfresnelranges" "[0.15 0.5 1.0]"
+	"$phongalbedotint" "1"
+	"$rimlight" "1"
+	"$rimlightexponent" "8"
+	"$rimlightboost" "0.25"
+	"$alphatest" "1"
+	"$alphatestreference" "0.35"
+	"$allowalphatocoverage" "1"
+	"$nocull" "1"
+}
+```
+> **CRITICAL**: `$allowalphatocoverage "1"` requires strand cores in `*_d.vtf` Alpha to reach `~0.9–1.0` (`p90 >= 0.70`). If alpha peaks around `0.2–0.4`, MSAA Alpha-To-Coverage renders the hair as a see-through ghost veil!
+
+### Tinted Glass Lens VMT (`$translucent` — lenses ONLY, never opaque frames!)
+```vmt
+"VertexLitGeneric"
+{
+	"$basetexture" "models/<subdir>/<mat>_d"
+	"$bumpmap" "models/<subdir>/<mat>_n"
+	"$phongexponenttexture" "models/<subdir>/<mat>_e"
+	"$model" "1"
+	"$translucent" "1"
+	"$nocull" "1"
+	"$phong" "1"
+	"$phongboost" "2.0"
+	"$phongfresnelranges" "[0.4 0.8 1.0]"
+}
+```
+> Include `$mostlyopaque` in the `.qc` whenever a character uses `$translucent` glass lenses so opaque body parts sort cleanly behind lenses.
 
 ---
 
 ## 4. Zero-Rotation-Delta Proportion Trick (`.qc`)
 
-Non-standard proportions (bulky, short, stylized, anime) get squashed/stretched by `m_anm.mdl` / `male_shared.mdl` / `combine_soldier_anims.mdl` unless you use the Proportion Trick.
-
 **Zero-Rotation-Delta Method (guarantees zero twisted limbs or inverted joints)**:
-1. Extract the exact 56 `ValveBiped.Bip01_*` local `(pos, rot)` from GMod's `models/m_anm.mdl` (`scripts/vpk_mdl_utils.py`).
-2. Place `M_mesh` joints dead-center inside the sculpted mesh; orient each bone via shortest-arc swing `q_swing = v_x.rotation_difference(mesh_dir)` applied to Valve's world rotation (`m_rot = q_swing @ v_rot`) so zero roll is introduced.
-3. Weight the mesh in `M_mesh`.
-4. Construct `M_valve_custom` with **100% exact `m_anm.mdl` local rotations (`rot_std`)** and custom bone lengths/offsets (`t_custom`). Adjust `Pelvis.z` so `Foot.z` matches original ground contact (`Z = 0`).
-5. Deform & bake the mesh via LBS from `M_mesh → M_valve_custom` and export as `<id>_reference.smd`.
-6. Export `anims/reference_male.smd` (`t_std`, `rot_std`) and `anims/proportions.smd` (`t_custom`, `rot_std`). Every bone has `Δq = Identity` and exact `Δt = t_custom - t_std`!
+1. Extract exact 56 `ValveBiped.Bip01_*` local `(pos, rot)` from `models/m_anm.mdl` (male) and `models/f_anm.mdl` (female) via `scripts/vpk_mdl_utils.py`.
+2. Place `M_mesh` joints dead-center inside the mesh (or directly from UE4 armature joints); orient each bone via shortest-arc swing `q_swing = v_x.rotation_difference(mesh_dir)` applied to Valve's world rotation (`m_rot = q_swing @ v_rot`), aligning palm roll and flat-foot pitch.
+3. Construct `M_valve_custom` with **100% exact reference local rotations (`rot_std`)** and custom bone lengths/offsets (`t_custom`). Snap `Pelvis.z` so lowest baked vertex rests at exact `Z = 0.000 HU`.
+4. Deform & bake the mesh via LBS from `M_mesh → M_valve_custom` and export as `<id>_reference.smd`.
+5. Export `anims/reference.smd` (`t_std`, `rot_std`) and `anims/proportions.smd` (`t_custom`, `rot_std`). Every bone has `Δq = Identity` and exact `Δt = t_custom - t_std`.
 
 ```qc
 $ikchain "rhand" "ValveBiped.Bip01_R_Hand" knee 0.707 0.707 0
@@ -78,28 +122,33 @@ $ikautoplaylock "rfoot" 1.0 0.1
 $ikautoplaylock "lfoot" 1.0 0.1
 
 $sequence "reference" "anims/reference_male.smd" fps 1
-$animation "a_proportions" "anims/proportions.smd" subtract "reference" 0
+$animation "a_proportions" "anims/proportions_male.smd" subtract "reference" 0
 $sequence "proportions" "a_proportions" predelta autoplay
-$sequence "ragdoll" { "anims/proportions.smd" activity "ACT_DIERAGDOLL" 1 fadein 0.2 fadeout 0.2 fps 30 }
+$sequence "ragdoll" { "anims/proportions_male.smd" activity "ACT_DIERAGDOLL" 1 fadein 0.2 fadeout 0.2 fps 30 }
 ```
 
 ---
 
-## 5. Model Variants & `$includemodel` Matrix
+## 5. Male vs Female Dual-Skeleton `$includemodel` Matrix
 
-Compile **4 separate `.mdl` files** from shared SMDs so player/citizen/combine activities never conflict:
+Binary comparison of GMod VPK skeletons proves:
+- `m_anm.mdl` ↔ `humans/male_shared.mdl` ↔ `combine_soldier_anims.mdl`: **0 rotation diffs, 0 position diffs**.
+- `f_anm.mdl` ↔ `humans/female_shared.mdl`: **0 rotation diffs, 0 position diffs**.
+- `m_anm.mdl` vs `f_anm.mdl`: **52 bone rotation diffs**!
 
-| Model | `$includemodel` | Purpose |
-|---|---|---|
-| `<id>_pm.mdl` | `"m_anm.mdl"` (do NOT include nonexistent `m_gst/m_pst/m_shd/m_ss`!) | Playermodel (`player_manager.AddValidModel`) |
-| `<id>_npc_friendly.mdl` | `"humans/male_shared.mdl"`, `"humans/male_ss.mdl"`, `"humans/male_gestures.mdl"`, `"humans/male_postures.mdl"` | Friendly NPC (`npc_citizen`, `citizentype = 4`, `SquadName = "resistance"`) |
-| `<id>_npc_hostile.mdl` | `"combine_soldier_anims.mdl"` | Hostile NPC (`npc_combine_s`, `SquadName = "overwatch"`, `Numgrenades = 5`) |
-| `<id>_c_arms.mdl` | `"weapons/c_arms_animations.mdl"` | First-person C-Arms (arms/hands fitted to exact `c_arms_citizen.mdl` bone positions — NO proportion trick!) |
+Therefore, **female characters MUST use a dual-bake** (takes <1s from the same skin weights): `f_anm` zero-delta bake for Playermodel & Friendly NPC, and `m_anm` zero-delta bake for Hostile Combine NPC!
+
+| Model | Male `$includemodel` (Rig) | Female `$includemodel` (Rig) | Purpose |
+|---|---|---|---|
+| `<id>_pm.mdl` | `"m_anm.mdl"` (`m_anm`) | `"f_anm.mdl"` (`f_anm`) | Playermodel (`player_manager.AddValidModel`) |
+| `<id>_npc_friendly.mdl` | `"humans/male_shared.mdl"`, `male_ss`, `male_gestures`, `male_postures` (`m_anm`) | `"humans/female_shared.mdl"`, `female_ss`, `female_gestures`, `female_postures` (`f_anm`) | Friendly NPC (`npc_citizen`, `citizentype = 4`) |
+| `<id>_npc_hostile.mdl` | `"combine_soldier_anims.mdl"` (`m_anm`) | `"combine_soldier_anims.mdl"` (**`m_anm`**!) | Hostile NPC (`npc_combine_s`, `Numgrenades = 5`) |
+| `<id>_c_arms.mdl` | `"weapons/c_arms_animations.mdl"` (`c_arms_citizen`) | `"weapons/c_arms_animations.mdl"` (`c_arms_citizen`) | First-person C-Arms (NO proportion trick!) |
 
 ### Required Attachments (on all 3 body models)
 ```qc
-$attachment "eyes" "ValveBiped.Bip01_Head1" 4.2 -4.8 0 rotate 0 -80.1 -90
-$attachment "mouth" "ValveBiped.Bip01_Head1" 1.2 -5.8 0 rotate 0 -80 -90
+$attachment "eyes" "ValveBiped.Bip01_Head1" 3.8 -3.0 0 rotate 0 -80.1 -90
+$attachment "mouth" "ValveBiped.Bip01_Head1" 1.2 -5.0 0 rotate 0 -80 -90
 $attachment "chest" "ValveBiped.Bip01_Spine2" 5 4 0 rotate 0 90 90
 $attachment "forward" "ValveBiped.forward" 0 0 0 rotate 0 0 0
 $attachment "anim_attachment_RH" "ValveBiped.Anim_Attachment_RH" 0 0 0 rotate -90 -90 0
@@ -109,27 +158,30 @@ $attachment "lefthand" "ValveBiped.Bip01_L_Hand" 0 0 0 rotate 0 0 0
 $attachment "zipline" "ValveBiped.Bip01_Spine4" 3 -4 0 rotate 0 0 0
 $attachment "beam_damage" "ValveBiped.Bip01_Spine2" 0 0 0 rotate 0 0 0
 ```
-- `anim_attachment_RH` with `rotate -90 -90 0` matches Valve `male_07.mdl`'s 3×3 matrix `r0=(0,1,0), r1=(0,0,1), r2=(1,0,0)` to `0.00000`.
+- `anim_attachment_RH` with `rotate -90 -90 0` matches Valve `male_07.mdl` & `female_01.mdl` (`r0=(0,1,0), r1=(0,0,1), r2=(1,0,0)`) to `0.00000`.
 - `lefthand` is required for `npc_combine_s` frag grenade throws.
 
 ---
 
-## 6. 15-Solid Ragdoll Physics (`.phy`)
+## 6. UE4 Mannequin → ValveBiped Direct Bone Mapping
 
-Standard Valve humanoid ragdoll solids (`male_07.phy`):
-`Pelvis`, `Spine2`, `Head1`, `L/R_UpperArm`, `L/R_Forearm`, `L/R_Hand`, `L/R_Thigh`, `L/R_Calf`, `L/R_Foot`.
-- Shrink each bone's vertex cluster 84–92% toward its centroid before `bmesh.ops.convex_hull` so adjacent hulls have clean joint clearance and never explode on spawn.
-- Simplify each hull to ~32–40 triangles and re-run `convex_hull` to guarantee 100% mathematical convexity (`1 convex elements` per bone in `StudioMDL`).
-- Use Valve's 14 exact `$jointconstrain` limits + `$jointcollide` pairs + `$jointmerge "ValveBiped.Bip01_Pelvis" "ValveBiped.Bip01_Spine1"`.
+| UE4 Bone(s) | ValveBiped Target |
+|---|---|
+| `pelvis`, `pendant_Jnt*`, waist accessories | `ValveBiped.Bip01_Pelvis` |
+| `spine_01` / `spine_02` / `spine_03` / `ribcage` | `Spine` / `Spine1` / `Spine2` / `Spine4` |
+| `neck_01` | `ValveBiped.Bip01_Neck1` |
+| `head`, `FACIAL_*`, `Hair_*`, `glasses_skeleton`, sockets | `ValveBiped.Bip01_Head1` |
+| `clavicle_l/r`, `upperarm_l/r` (+ `upperarm_twist_*`, `*_middleSlider*`) | `L/R_Clavicle`, `L/R_UpperArm` |
+| `lowerarm_l/r` (+ `lowerarm_twist_*`, `*_middleSlider*`) | `L/R_Forearm` |
+| `hand_l/r` (+ `hand_*_middleSlider*`) | `L/R_Hand` |
+| `thumb/index/middle/ring/pinky_01..03_l/r` | `L/R_Finger0..4`, `N1`, `N2` |
+| `thigh_l/r` (+ `thigh_twist_*`), `calf_l/r`, `foot_l/r`, `ball_l/r` | `L/R_Thigh`, `L/R_Calf`, `L/R_Foot`, `L/R_Toe0` |
+| Any unknown custom bone (`Cloak_*`, `Physics_Dog_Jnt_*`, `Chest_Jnt_*`) | Walk merged armature `bone -> parent` chain to nearest mapped bone |
 
 ---
 
-## 7. NPC Spawnmenu UI Icons & Lua Registration
+## 7. 15-Solid Ragdoll Physics (`.phy`) & NPC UI Registration
 
-- Sandbox `npcs.lua` resolves NPC icons via:
-  `material = ent.IconOverride or "entities/" .. ent.SpawnName .. ".png"`
-- Place **512×512 power-of-two PNGs** at:
-  - `materials/entities/npc_<id>_friendly.png`
-  - `materials/entities/npc_<id>_hostile.png`
-- Set `citizentype = 4` (`CT_UNIQUE`) on `npc_citizen` — **critical**, otherwise GMod replaces your custom model with a random HL2 citizen!
-- Register playermodel with BOTH `player_manager.AddValidModel` AND `list.Set("PlayerOptionsModel", ...)` plus `player_manager.AddValidHands`.
+- **15 Valve humanoid ragdoll solids**: `Pelvis`, `Spine2`, `Head1`, `L/R_UpperArm`, `L/R_Forearm`, `L/R_Hand`, `L/R_Thigh`, `L/R_Calf`, `L/R_Foot`. Shrink clusters 84–90% (trimming flared skirt/coat-tail outliers on `Pelvis`/`Thigh`), simplify to ~34 tris, re-convexify (`1 convex elements` per bone), and apply Valve's 14 `$jointconstrain` + 13 `$jointcollide` + `$jointmerge`.
+- **NPC Spawnmenu Icons**: 512×512 power-of-two PNGs at `materials/entities/npc_<id>_friendly.png` and `npc_<id>_hostile.png` referenced via `IconOverride`.
+- Always set `citizentype = 4` (`CT_UNIQUE`) on `npc_citizen`, and register playermodels with `player_manager.AddValidModel`, `list.Set("PlayerOptionsModel", ...)`, and `player_manager.AddValidHands`.
